@@ -1,133 +1,92 @@
-# scraper.quiz01.Questions-API (AWS Serverless - SAM)
+# Questions API on AWS (FastAPI, Lambda, DynamoDB, SAM)
 
-:thumbsup:
+A small serverless HTTP API that stores and searches quiz questions and answers. FastAPI runs inside one AWS Lambda function behind API Gateway, data lives in a DynamoDB table, and the whole stack is defined with AWS SAM and deployed from GitHub Actions.
 
-This project contains source code and supporting files for a serverless application that you can deploy with the SAM CLI. It includes the following files and folders.
+> **Status: practice project (2022 to 2024).** It was deployed to `us-east-1`, but the API Gateway URLs it produced no longer resolve, so there is no live demo. Nothing here is a production service. Formerly named `aws-sam-exam-api`.
 
-- hello_world - Code for the application's Lambda function.
-- events - Invocation events that you can use to invoke the function.
-- tests - Unit tests for the application code.
-- template.yaml - A template that defines the application's AWS resources.
+## Architecture
 
-The application uses several AWS resources, including Lambda functions and an API Gateway API. These resources are defined in the `template.yaml` file in this project. You can update the template to add AWS resources through the same deployment process that updates your application code.
+```mermaid
+flowchart TD
+    C["HTTP client"] --> G["API Gateway<br/>stage Prod, any method on /{proxy+}"]
+    G --> L["Lambda, Python 3.10<br/>FastAPI through Mangum"]
+    L --> D[("DynamoDB<br/>table Questions<br/>key: id + answer_text")]
+```
 
-If you prefer to use an integrated development environment (IDE) to build and test your application, you can use the AWS Toolkit.  
-The AWS Toolkit is an open source plug-in for popular IDEs that uses the SAM CLI to build and deploy serverless applications on AWS. The AWS Toolkit also adds a simplified step-through debugging experience for Lambda function code. See the following links to get started.
+Every request goes to the same Lambda function. FastAPI does the routing and validates the body with Pydantic; the function reads and writes the table with `boto3`. The function's IAM policy is SAM's `DynamoDBCrudPolicy`, limited to that one table.
 
-- [CLion](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [GoLand](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [IntelliJ](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [WebStorm](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [Rider](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [PhpStorm](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [PyCharm](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [RubyMine](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [DataGrip](https://docs.aws.amazon.com/toolkit-for-jetbrains/latest/userguide/welcome.html)
-- [VS Code](https://docs.aws.amazon.com/toolkit-for-vscode/latest/userguide/welcome.html)
-- [Visual Studio](https://docs.aws.amazon.com/toolkit-for-visual-studio/latest/user-guide/welcome.html)
+## Deployment pipeline
 
-## Deploy the sample application
+```mermaid
+flowchart TD
+    P["push or pull request"] --> S["SonarCloud scan<br/>and quality gate"]
+    S -->|"branch is main"| B["sam build<br/>--use-container"]
+    B --> K["sam package<br/>to the artifacts bucket"]
+    K --> Y["sam deploy<br/>CloudFormation stack"]
+    S -->|"other branches"| X["stop: scan only"]
+```
 
-The Serverless Application Model Command Line Interface (SAM CLI) is an extension of the AWS CLI that adds functionality for building and testing Lambda applications. It uses Docker to run your functions in an Amazon Linux environment that matches Lambda. It can also emulate your application's build environment and API.
+Two workflows in `.github/workflows/`: `pipeline.yaml` runs on `main` and does all four steps; `pipeline-dev.yaml` runs on every other branch and only does the SonarCloud scan. AWS access uses repository secrets plus an assumed IAM role (`configure-aws-credentials`), not keys in the code.
 
-To use the SAM CLI, you need the following tools.
+## What the API offers
 
-- SAM CLI - [Install the SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-install.html)
-- [Python 3 installed](https://www.python.org/downloads/)
-- Docker - [Install Docker community edition](https://hub.docker.com/search/?type=edition&offering=community)
+Defined in `app/main.py` and `app/api/api_v1/endpoints/questions.py`. A question item has `id`, `exam_number`, `question_type` (`CHECK`, `RADIO` or `RADIO_BOOL`), `answer_text`, `is_correct` and `last_modified`; the table key is `id` plus `answer_text`, so each answer is its own item.
 
-To build and deploy your application for the first time, run the following in your shell:
+| Route | What it does |
+| --- | --- |
+| `GET /ok`, `GET /test` | Returns `"ok"` |
+| `GET /api/v1/questions/` | Scans the whole table |
+| `GET /api/v1/questions/{id}/{answer_text}` | Reads one item by its full key |
+| `PUT /api/v1/questions/` | Writes one item |
+| `PUT /api/v1/questions/batch` | Writes a list of items |
+| `DELETE /api/v1/questions/{id}/{answer_text}` | Deletes one item |
+| `POST /api/v1/questions/search/begins_with` | Search by prefix |
+| `POST /api/v1/questions/search/contains` | Search by substring |
+| `POST /api/v1/questions/search/query_eq` | Search by exact key plus filters |
+
+FastAPI also serves its interactive documentation under `/docs`.
+
+## The case
+
+**Problem.** A scraper collected quiz questions and answers, and that data needed a place to live and a way to be read and searched over HTTP, without running a server all day. (The scraping side is in other repositories.)
+
+**Decisions.**
+- **One Lambda with FastAPI, not one function per route.** SAM maps `/{proxy+}` to a single function and Mangum adapts API Gateway events to FastAPI.
+- **DynamoDB with a composite key (`id` + `answer_text`).** Each answer is one item, and reading one answer by its full key is a direct lookup; searches by other fields are scans.
+- **Infrastructure as code with SAM, and a pipeline that deploys it.** The stack, table, role and API come from `template.yaml`; a push to `main` builds, packages and deploys it, and a quality gate runs first.
+
+**Result.** The stack deployed to `us-east-1` through this pipeline, as a learning exercise. I never measured latency, throughput or cost, so there are no numbers to quote.
+
+## Cost and teardown
+
+I have no invoice figures for this project. What the template creates, and how each part is billed:
+
+- **Lambda and API Gateway:** billed per request. With no traffic, nothing accrues.
+- **DynamoDB:** the table uses provisioned capacity (10 read and 5 write units). Provisioned capacity is billed by the hour whether or not it is used, unless the account's free tier covers it. See the [DynamoDB pricing page](https://aws.amazon.com/dynamodb/pricing/) for the current rates and free tier.
+- **S3:** SAM stores the packaged code in a bucket; small, but it stays until you delete it.
+
+To remove the application:
+
+```bash
+aws cloudformation delete-stack --stack-name quiz01-scraper-stk2 --region us-east-1
+```
+
+That deletes the table with its data, the Lambda function, the API and the role. Buckets that SAM created for packaged code (`resolve_s3`) and the pipeline's own roles and artifacts bucket (their names suggest they were created by `sam pipeline bootstrap`) are not part of that stack; empty and delete them from the S3 and CloudFormation consoles if you no longer need them.
+
+## Run it yourself
+
+You need the [SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), Docker and an AWS account with credentials configured.
 
 ```bash
 sam build --use-container
 sam deploy --guided
 ```
 
-The first command will build the source of your application. The second command will package and deploy your application to AWS, with a series of prompts:
+`samconfig.toml` holds the settings of the original stack (name `quiz01-scraper-stk2`, region `us-east-1`); `--guided` lets you choose your own. The table name `Questions` is fixed in `template.yaml`, so two copies of the stack cannot share a region and account. To reuse the GitHub Actions pipeline, replace the role, bucket and stack values at the top of both workflow files with your own and add your repository secrets.
 
-- **Stack Name**: The name of the stack to deploy to CloudFormation. This should be unique to your account and region, and a good starting point would be something matching your project name.
-- **AWS Region**: The AWS region you want to deploy your app to.
-- **Confirm changes before deploy**: If set to yes, any change sets will be shown to you before execution for manual review. If set to no, the AWS SAM CLI will automatically deploy application changes.
-- **Allow SAM CLI IAM role creation**: Many AWS SAM templates, including this example, create AWS IAM roles required for the AWS Lambda function(s) included to access AWS services. By default, these are scoped down to minimum required permissions. To deploy an AWS CloudFormation stack which creates or modifies IAM roles, the `CAPABILITY_IAM` value for `capabilities` must be provided. If permission isn't provided through this prompt, to deploy this example you must explicitly pass `--capabilities CAPABILITY_IAM` to the `sam deploy` command.
-- **Save arguments to samconfig.toml**: If set to yes, your choices will be saved to a configuration file inside the project, so that in the future you can just re-run `sam deploy` without parameters to deploy changes to your application.
+## Known limits
 
-You can find your API Gateway Endpoint URL in the output values displayed after deployment.
-
-## Use the SAM CLI to build and test locally
-
-Build your application with the `sam build --use-container` command.
-
-```bash
-quiz01-scraper.aws.serverless$ sam build --use-container
-```
-
-The SAM CLI installs dependencies defined in `hello_world/requirements.txt`, creates a deployment package, and saves it in the `.aws-sam/build` folder.
-
-Test a single function by invoking it directly with a test event. An event is a JSON document that represents the input that the function receives from the event source. Test events are included in the `events` folder in this project.
-
-Run functions locally and invoke them with the `sam local invoke` command.
-
-```bash
-quiz01-scraper.aws.serverless$ sam local invoke HelloWorldFunction --event events/event.json
-```
-
-The SAM CLI can also emulate your application's API. Use the `sam local start-api` to run the API locally on port 3000.
-
-```bash
-quiz01-scraper.aws.serverless$ sam local start-api
-quiz01-scraper.aws.serverless$ curl http://localhost:3000/
-```
-
-The SAM CLI reads the application template to determine the API's routes and the functions that they invoke. The `Events` property on each function's definition includes the route and method for each path.
-
-```yaml
-      Events:
-        HelloWorld:
-          Type: Api
-          Properties:
-            Path: /hello
-            Method: get
-```
-
-## Add a resource to your application
-
-The application template uses AWS Serverless Application Model (AWS SAM) to define application resources. AWS SAM is an extension of AWS CloudFormation with a simpler syntax for configuring common serverless application resources such as functions, triggers, and APIs. For resources not included in [the SAM specification](https://github.com/awslabs/serverless-application-model/blob/master/versions/2016-10-31.md), you can use standard [AWS CloudFormation](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-template-resource-type-ref.html) resource types.
-
-## Fetch, tail, and filter Lambda function logs
-
-To simplify troubleshooting, SAM CLI has a command called `sam logs`. `sam logs` lets you fetch logs generated by your deployed Lambda function from the command line. In addition to printing the logs on the terminal, this command has several nifty features to help you quickly find the bug.
-
-`NOTE`: This command works for all AWS Lambda functions; not just the ones you deploy using SAM.
-
-```bash
-quiz01-scraper.aws.serverless$ sam logs -n HelloWorldFunction --stack-name sam-app-exam-api-1 --tail
-```
-
-You can find more information and examples about filtering Lambda function logs in the [SAM CLI Documentation](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/serverless-sam-cli-logging.html).
-
-## Tests
-
-Tests are defined in the `tests` folder in this project. Use PIP to install the test dependencies and run tests.
-
-```bash
-quiz01-scraper.aws.serverless$ pip install -r tests/requirements.txt --user
-# unit test
-quiz01-scraper.aws.serverless$ python -m pytest tests/unit -v
-# integration test, requiring deploying the stack first.
-# Create the env variable AWS_SAM_STACK_NAME with the name of the stack we are testing
-quiz01-scraper.aws.serverless$ AWS_SAM_STACK_NAME=<stack-name> python -m pytest tests/integration -v
-```
-
-## Cleanup
-
-To delete the sample application that you created, use the AWS CLI. Assuming you used your project name for the stack name, you can run the following:
-
-```bash
-aws cloudformation delete-stack --stack-name sam-app-exam-api-1
-```
-
-## Resources
-
-See the [AWS SAM developer guide](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/what-is-sam.html) for an introduction to SAM specification, the SAM CLI, and serverless application concepts.
-
-Next, you can use AWS Serverless Application Repository to deploy ready to use Apps that go beyond hello world samples and learn how authors developed their applications: [AWS Serverless Application Repository main page](https://aws.amazon.com/serverless/serverlessrepo/)
+- **No authentication.** The `Auth` blocks in `template.yaml` are commented out and CORS allows every origin, so anyone with the URL can read and write.
+- **The tests are leftovers from the SAM "hello world" template.** `tests/unit` calls `app.lambda_handler` and `tests/integration` looks for a `HelloWorldApi` output; neither exists in this application, so they do not test the Questions API.
+- **`begins_with` and `contains` searches scan the table**, so they read everything and get slower and costlier as it grows; `query_eq` uses a key query.
+- **Old dependency pins:** FastAPI 0.68 and Pydantic 1.
