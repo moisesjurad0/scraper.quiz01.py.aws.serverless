@@ -231,6 +231,14 @@ def test_contains_last_modified_substring(client, seeded):
 
 # --- search/query_eq -------------------------------------------------------
 
+def test_query_eq_by_full_key(client, seeded):
+    response = client.post(
+        f"{BASE}/search/query_eq", json={"id": "q1", "answer_text": "Paris"}
+    )
+    assert response.status_code == 200
+    assert keys(response) == [("q1", "Paris")]
+
+
 def test_query_eq_filters_on_other_attributes(client, seeded):
     hit = client.post(
         f"{BASE}/search/query_eq",
