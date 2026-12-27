@@ -236,9 +236,14 @@ def search_items_query_eq(item: QuestionQueryModel):
                     FilterExpressions.append(
                         Attr(i_prop_name).eq(i_prop_value))
 
-    response = table.query(
-        KeyConditionExpression=reduce(lambda x, y: x & y, KeyConditionExpressions),
-        FilterExpression=reduce(lambda x, y: x & y, FilterExpressions))
+    query_args = {
+        'KeyConditionExpression': reduce(
+            lambda x, y: x & y, KeyConditionExpressions)}
+    if FilterExpressions:  # reduce() fails on an empty list: filters are optional
+        query_args['FilterExpression'] = reduce(
+            lambda x, y: x & y, FilterExpressions)
+
+    response = table.query(**query_args)
 
     logger.info(f'm01.response=>{response}')
     return response

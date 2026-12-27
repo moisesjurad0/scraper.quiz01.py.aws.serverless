@@ -26,7 +26,7 @@ flowchart TD
     S -->|"other branches"| X["stop: scan only"]
 ```
 
-Two workflows in `.github/workflows/`: `pipeline.yaml` runs on `main` and does all four steps; `pipeline-dev.yaml` runs on every other branch and only does the SonarCloud scan. AWS access uses repository secrets plus an assumed IAM role (`configure-aws-credentials`), not keys in the code.
+Two workflows in `.github/workflows/`: `pipeline.yaml` runs on `main` and does all four steps; `pipeline-dev.yaml` runs on every other branch and only does the SonarCloud scan. AWS access uses repository secrets plus an assumed IAM role (`configure-aws-credentials`), not keys in the code. A third workflow, `tests.yaml`, runs the unit tests on every push and pull request; it uses no secrets and never deploys.
 
 ## What the API offers
 
@@ -73,6 +73,17 @@ aws cloudformation delete-stack --stack-name quiz01-scraper-stk2 --region us-eas
 
 That deletes the table with its data, the Lambda function, the API and the role. Buckets that SAM created for packaged code (`resolve_s3`) and the pipeline's own roles and artifacts bucket (their names suggest they were created by `sam pipeline bootstrap`) are not part of that stack; empty and delete them from the S3 and CloudFormation consoles if you no longer need them.
 
+## Tests
+
+The tests call every route of the API through FastAPI's `TestClient` against a fake DynamoDB (`moto`), so they need no AWS account, credentials or network.
+
+```bash
+pip install -r app/requirements.txt -r tests/requirements.txt
+python -m pytest
+```
+
+They cover the routes in the table above, validation errors (422), and the three search endpoints, and they describe what the code does today. They ran on Python 3.10 with the pinned FastAPI 0.68 and Pydantic 1; `moto`, `pytest` and `requests` are not pinned. Writing them found one bug, in `search/query_eq` (fixed in the same change): with only `id` and `answer_text` in the body it returned a 500 instead of the item. There are no tests against a real AWS account, and no coverage figure has been measured.
+
 ## Run it yourself
 
 You need the [SAM CLI](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html), Docker and an AWS account with credentials configured.
@@ -82,11 +93,14 @@ sam build --use-container
 sam deploy --guided
 ```
 
-`samconfig.toml` holds the settings of the original stack (name `quiz01-scraper-stk2`, region `us-east-1`); `--guided` lets you choose your own. The table name `Questions` is fixed in `template.yaml`, so two copies of the stack cannot share a region and account. To reuse the GitHub Actions pipeline, replace the role, bucket and stack values at the top of both workflow files with your own and add your repository secrets.
+`samconfig.toml` holds the settings of the original stack (name `quiz01-scraper-stk2`, region `us-east-1`); `--guided` lets you choose your own. The table name `Questions` is fixed in `template.yaml`, so two copies of the stack cannot share a region and account. To reuse the GitHub Actions pipeline, replace the role, bucket and stack values at the top of both workflow files with your own, add your repository secrets and create the repository variable `AWS_ACCOUNT_ID` (Settings, Secrets and variables, Actions, Variables) with your own 12-digit account id. The role ARNs in both pipelines read it as `vars.AWS_ACCOUNT_ID`, so the id is not stored in the repository.
 
 ## Known limits
 
 - **No authentication.** The `Auth` blocks in `template.yaml` are commented out and CORS allows every origin, so anyone with the URL can read and write.
-- **The tests are leftovers from the SAM "hello world" template.** `tests/unit` calls `app.lambda_handler` and `tests/integration` looks for a `HelloWorldApi` output; neither exists in this application, so they do not test the Questions API.
+- **The tests use a fake DynamoDB, not the real service.** They do not check IAM permissions, provisioned-capacity limits or API Gateway behaviour, and nothing tests the deployed stack.
+- **Reads that scan do not page.** `GET /api/v1/questions/` and the `begins_with` and `contains` searches return only the first page of a DynamoDB scan (up to 1 MB of data); the response carries `LastEvaluatedKey` but the API gives no way to continue.
+- **Errors and absences are not mapped to HTTP codes.** Reading or deleting a key that does not exist returns 200 with an empty result, and `question_type` accepts any text (the `QuestionType` enum is defined but not used).
+- **The deployment workflows use old action versions** (`actions/checkout@v2`, `configure-aws-credentials@v1` and others). `actionlint` flags them as too old for GitHub Actions,; this change was not run through them.
 - **`begins_with` and `contains` searches scan the table**, so they read everything and get slower and costlier as it grows; `query_eq` uses a key query.
 - **Old dependency pins:** FastAPI 0.68 and Pydantic 1.

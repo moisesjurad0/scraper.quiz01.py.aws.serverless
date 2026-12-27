@@ -16,8 +16,8 @@ env:
   SAM_TEMPLATE: template.yaml
 
   PROD_STACK_NAME: quiz01-scraper-stk2
-  PROD_PIPELINE_EXECUTION_ROLE: arn:aws:iam::572867055940:role/aws-sam-cli-managed-prod-pip-PipelineExecutionRole-SXVWSZ3YOCMP
-  PROD_CLOUDFORMATION_EXECUTION_ROLE: arn:aws:iam::572867055940:role/aws-sam-cli-managed-prod-CloudFormationExecutionR-1JJJCTP0WZZ9V
+  PROD_PIPELINE_EXECUTION_ROLE: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/aws-sam-cli-managed-prod-pip-PipelineExecutionRole-SXVWSZ3YOCMP
+  PROD_CLOUDFORMATION_EXECUTION_ROLE: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/aws-sam-cli-managed-prod-CloudFormationExecutionR-1JJJCTP0WZZ9V
   PROD_ARTIFACTS_BUCKET: aws-sam-cli-managed-prod-pipeline-artifactsbucket-rj245gzsyjfu
   # If there are functions with "Image" PackageType in your template,
   # uncomment the line below and add "--image-repository ${PROD_IMAGE_REPOSITORY}" to
